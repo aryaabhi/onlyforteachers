@@ -40,28 +40,43 @@ export async function proxy(request) {
     }
   )
 
+  // Redirects must carry any cookies Supabase set during this request (e.g. a
+  // refreshed token), otherwise the browser keeps the old, rotated-out session.
+  const redirectTo = (path) => {
+    const response = NextResponse.redirect(new URL(path, request.url))
+    supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie))
+    return response
+  }
+
   // Protected routes and /studio: validate with Supabase server (security critical, must use getUser)
-  // Auth routes: read session from cookie only — no network call, fast
+  // Auth routes: read session from cookie first — no network call for logged-out visitors.
   let user = null
   if (isProtected || isStudio) {
     const { data } = await supabase.auth.getUser()
     user = data.user
   } else {
     const { data } = await supabase.auth.getSession()
-    user = data.session?.user ?? null
+    if (data.session?.user) {
+      // The cookie claims a session, but it may be stale (signed out on another
+      // device, account removed, token revoked). Confirm it with Supabase before
+      // bouncing to /dashboard — trusting the cookie alone made /login and
+      // /dashboard redirect to each other forever on devices with an old session.
+      const { data: verified } = await supabase.auth.getUser()
+      user = verified.user
+    }
   }
 
   if (isProtected && !user) {
-    return NextResponse.redirect(new URL('/login', request.url))
+    return redirectTo('/login')
   }
 
   if (isAuthRoute && user) {
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+    return redirectTo('/dashboard')
   }
 
   if (isStudio) {
     if (!user) {
-      return NextResponse.redirect(new URL('/login', request.url))
+      return redirectTo('/login')
     }
     const { data: profile } = await supabase
       .from('profiles')
@@ -69,7 +84,7 @@ export async function proxy(request) {
       .eq('id', user.id)
       .single()
     if (profile?.role !== 'admin') {
-      return NextResponse.redirect(new URL('/dashboard?error=unauthorized', request.url))
+      return redirectTo('/dashboard?error=unauthorized')
     }
   }
 
@@ -81,7 +96,7 @@ export async function proxy(request) {
       .eq('id', user.id)
       .single()
     if (profile?.year_groups?.length > 0) {
-      return NextResponse.redirect(new URL('/dashboard', request.url))
+      return redirectTo('/dashboard')
     }
   }
 
